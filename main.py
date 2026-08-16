@@ -70,9 +70,12 @@ def ingest_files(data_dir: str, vector_store: VectorStore):
         print("All files already processed.")
         return
 
-    if not cfg.openai_api_key:
-        print("Error: OPENAI_API_KEY not set.")
-        return
+    warnings = cfg.validate()
+    blocking = [w for w in warnings if w.startswith(("NVIDIA_API_KEY", "OPENAI_API_KEY", "PINECONE_API_KEY"))]
+    if blocking:
+        print("Config warning: " + "; ".join(blocking))
+        if not cfg.active_api_key or not cfg.pinecone_api_key:
+            return
 
     loader = MultimodalLoader()
     max_workers = cfg.max_ingest_workers

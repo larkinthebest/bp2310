@@ -1,9 +1,10 @@
 langchain
 langchain-openai
+langchain-nvidia-ai-endpoints
 langchain-community
 langchain-pinecone
 langchain-text-splitters
-pinecone>=5.1.0
+pinecone[grpc]>=5.1.0
 langfuse
 ragas
 openai
@@ -14,9 +15,11 @@ docx2txt
 moviepy<2.0.0
 openai-whisper
 python-dotenv
+pydantic-settings
 pandas
 numpy
 scikit-learn
+sentence-transformers
 transformers
 torch
 pillow
@@ -24,5 +27,3 @@ fastapi
 uvicorn[standard]
 python-multipart
 datasets
-google-generativeai
-langchain-google-genai

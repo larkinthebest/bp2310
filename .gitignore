@@ -13,5 +13,13 @@ __pycache__/
 data/*.mp4
 
 processed_files.json
-
+sqlite.db
+*.sqlite
+*.sqlite3
+skills/
 data/*.pdf
+
+# Local Codex and build artifacts
+.codebase-memory/
+skills-lock.json
+tmp/

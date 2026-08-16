@@ -1,42 +1,35 @@
-# bp2310 — Multimodal RAG System
+# bp2310 — Multimodal RAG Chat
 
-A multimodal Retrieval-Augmented Generation system that processes text, PDF, audio, video, and images. Answers questions using hybrid retrieval (text embeddings + CLIP visual search + reranking) with an interactive web interface.
+A minimal ChatGPT/Gemini-style multimodal RAG app for text, PDF, audio, video, and images.
 
-## Architecture
+Default setup now avoids OpenAI billing:
 
-```
-┌──────────────┐     ┌─────────────────────┐     ┌──────────────────┐
-│   Frontend   │────▶│   FastAPI (app.py)   │────▶│   RAG Pipeline   │
-│  HTML/JS/CSS │     │   /api/chat          │     │   (pipeline.py)  │
-└──────────────┘     │   /api/upload        │     └────────┬─────────┘
-                     │   /api/files         │              │
-                     └─────────────────────┘     ┌────────▼─────────┐
-                                                 │  Hybrid Retrieval │
-                                                 │  Text + Audio +   │
-                                                 │  Video (CLIP)     │
-                                                 └────────┬─────────┘
-                                                          │
-                                                 ┌────────▼─────────┐
-                                                 │    Pinecone       │
-                                                 │  3 indexes:       │
-                                                 │  text/audio/video │
-                                                 └──────────────────┘
+- LLM: `z-ai/glm-5.2` through NVIDIA API (`langchain_nvidia_ai_endpoints.ChatNVIDIA`)
+- Text/audio embeddings: local SentenceTransformers model `intfloat/multilingual-e5-large`
+- Video frame search: local CLIP
+- Audio transcription: local Whisper
+- Image/video captions: disabled by default because OpenAI Vision is paid
+
+## Cost note
+
+OpenAI API embeddings are paid per token. If you do not have OpenAI API credits, keep:
+
+```env
+EMBEDDING_PROVIDER=local
+EMBEDDING_MODEL=intfloat/multilingual-e5-large
+EMBEDDING_DIMENSION=1024
 ```
 
-### Module Layout
+Good free/local embedding alternatives:
 
-| Module | Purpose |
-|---|---|
-| `src/config.py` | Centralized configuration (all env vars) |
-| `src/models.py` | CLIP singleton model manager |
-| `src/ingestion/multimodal_loader.py` | File→Document conversion (video, audio, image, text) |
-| `src/ingestion/text_loader.py` | Text file loading with chunk metadata |
-| `src/rag/vector_store.py` | Pinecone storage, retrieval, reranking |
-| `src/rag/pipeline.py` | RAG query pipeline (retrieval→context→generation) |
-| `src/eval/metrics.py` | RAGAS metric computation |
-| `src/eval/evaluate.py` | Demo evaluation runner |
-| `app.py` | FastAPI web server |
-| `main.py` | CLI entry point |
+| Model | Dimension | Notes |
+|---|---:|---|
+| `intfloat/multilingual-e5-large` | 1024 | Strong multilingual quality, good default for Russian/English RAG |
+| `BAAI/bge-m3` | 1024 | Very strong multilingual retrieval, heavier |
+| `intfloat/multilingual-e5-base` | 768 | Faster/lighter than large |
+| `sentence-transformers/all-MiniLM-L6-v2` | 384 | Very fast/light, lower quality, mostly English |
+
+Important: Pinecone index dimension must match the embedding model. If you switch from OpenAI `text-embedding-3-small` (1536) to local E5 large (1024), create a new Pinecone text index or delete/recreate the old one.
 
 ## Installation
 
@@ -48,87 +41,108 @@ pip install -r requirements.txt
 
 ## Environment Variables
 
-Create a `.env` file:
+Create `.env`:
 
 ```env
 # Required
-OPENAI_API_KEY=sk-...
+NVIDIA_API_KEY=nvapi-...
 PINECONE_API_KEY=pcsk_...
 
-# Pinecone (defaults shown)
+# Main LLM through NVIDIA API
+LLM_PROVIDER=nvidia
+LLM_MODEL=z-ai/glm-5.2
+LLM_TEMPERATURE=0.2
+LLM_TOP_P=0.9
+LLM_MAX_TOKENS=4096
+
+# Free local embeddings. Pinecone text index dimension must be 1024.
+EMBEDDING_PROVIDER=local
+EMBEDDING_MODEL=intfloat/multilingual-e5-large
+EMBEDDING_DIMENSION=1024
+
+# Optional paid OpenAI fallback only if you later add credits
+# LLM_PROVIDER=openai
+# OPENAI_API_KEY=sk-...
+# EMBEDDING_PROVIDER=openai
+# EMBEDDING_MODEL=text-embedding-3-small
+# EMBEDDING_DIMENSION=1536
+
+# Pinecone
 PINECONE_CLOUD=aws
 PINECONE_REGION=us-east-1
-PINECONE_INDEX_TEXT=multimodal-rag-text
+PINECONE_INDEX_TEXT=multimodal-rag-text-e5-large
 PINECONE_INDEX_AUDIO=multimodal-rag-audio
 PINECONE_INDEX_VIDEO=multimodal-rag-video
-
-# LLM (defaults shown)
-LLM_MODEL=gpt-5-mini
-CAPTION_MODEL=gpt-5-mini
-EMBEDDING_MODEL=text-embedding-3-small
-EVAL_MODEL=gpt-4o-mini
 
 # Ingestion
 MAX_INGEST_WORKERS=2
 VIDEO_FRAME_INTERVAL_SECONDS=3
+VIDEO_MAX_FRAMES=80
+VIDEO_FRAME_WORKERS=4
+VIDEO_EMBEDDING_BATCH_SIZE=8
+VECTOR_UPSERT_BATCH_SIZE=400
+MAX_UPLOAD_MB=512
+
+# Avoid paid OpenAI vision by default
+ENABLE_CAPTIONS=false
+CAPTION_PROVIDER=none
 CAPTION_MAX_TOKENS=500
-ENABLE_CAPTIONS=true
+
+# Local Whisper transcription
+TRANSCRIPTION_PROVIDER=local
+WHISPER_MODEL=base
+TRANSCRIPT_SEGMENT_SECONDS=45
 
 # Text chunking
 TEXT_CHUNK_SIZE=1000
 TEXT_CHUNK_OVERLAP=200
 
-# Retrieval
+# Retrieval / RAG quality
 VIDEO_TOP_K=20
 TEXT_TOP_K=5
+RETRIEVAL_CANDIDATE_MULTIPLIER=4
+USE_QUERY_EXPANSION=true
+USE_MMR_RETRIEVAL=true
 MAX_CONTEXT_CHARS=12000
 
-# Domain profile: "sports" or "general"
 DOMAIN_PROFILE=sports
-
-# Optional: Langfuse observability
-LANGFUSE_PUBLIC_KEY=pk-lf-...
-LANGFUSE_SECRET_KEY=sk-lf-...
-LANGFUSE_HOST=https://cloud.langfuse.com
 ```
 
 ## Running
-
-### Web UI (primary)
 
 ```bash
 python app.py
 # Open http://localhost:8000
 ```
 
-### CLI
+The development server binds to `127.0.0.1` by default, so the address printed in
+the terminal is safe to open directly. Do not open `http://0.0.0.0:8000` in the
+browser: `0.0.0.0` is a listen address, not a browser destination.
 
-```bash
-# Simple chat
-python main.py
+For Docker, WSL, or access from another device, override the bind address:
 
-# Benchmark mode (A/B comparison + RAGAS)
-python main.py --benchmark
+```powershell
+$env:APP_HOST = "0.0.0.0"
+$env:APP_PORT = "8000"
+python app.py
 ```
 
-### Evaluation
+Then open `http://localhost:8000` on the same machine, or use the machine's LAN
+IP address from another device.
 
-```bash
-python -m src.eval.evaluate
-```
+## How it works
 
-## How It Works
+1. Upload files in the web UI.
+2. Text is chunked and embedded locally.
+3. Audio is transcribed with local Whisper and embedded locally.
+4. Video frames are embedded with local CLIP.
+5. Pinecone stores text/audio/video vectors.
+6. Retrieval uses query expansion, MMR, reranking fallback, and source/frame evidence.
+7. GLM-5.2 via NVIDIA API generates the final answer.
 
-1. **Upload**: Files are uploaded via the web UI → saved to `data/` → ingested automatically
-2. **Ingestion**: Text is chunked, audio is transcribed (Whisper), video frames are captioned (GPT Vision) and embedded (CLIP)
-3. **Retrieval**: Queries search 3 Pinecone indexes: text (OpenAI embeddings), audio (OpenAI), video (CLIP)
-4. **Reranking**: Text/audio results are reranked using Pinecone's BGE reranker
-5. **Generation**: Retrieved context is assembled (bounded), passed to GPT with domain-specific prompt
-6. **Response**: Answer + metadata sources + frame thumbnails returned to UI
+## Notes
 
-## Limitations
-
-- Video ingestion is expensive (1 GPT Vision call per frame). Use `VIDEO_FRAME_INTERVAL_SECONDS` to control cost.
-- CLIP model requires ~1.7GB RAM. Loaded once via singleton.
-- Pinecone free tier has limited vector capacity.
-- RAGAS evaluation requires explicit ground truth for context_precision/recall metrics.
+- First local embedding run downloads the SentenceTransformers model.
+- First local Whisper run downloads the selected Whisper model.
+- Local embeddings are free after download but use CPU/RAM/GPU locally.
+- Pinecone usage may still be limited by your Pinecone plan.
