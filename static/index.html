@@ -1,66 +1,174 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sports AI Commentator</title>
-    <meta name="description" content="AI-powered sports video analysis and commentary system">
+    <meta name="theme-color" content="#f5f7f6">
+    <title>Sports AI — Video analysis</title>
+    <meta name="description" content="Grounded multimodal chat for sports video analysis">
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23131d17'/%3E%3Cpath d='M9 7v10l8-5-8-5Z' fill='%23fff'/%3E%3C/svg%3E">
     <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+<div class="mobile-scrim" id="mobileScrim" onclick="closeSidebar()" aria-hidden="true"></div>
 
-<!-- Sidebar -->
-<aside class="sidebar">
-    <div class="sidebar-header">
-        <h1>⚽ Sports AI</h1>
-        <p>Commentator &amp; Analyst</p>
-        <button class="btn-new-chat" onclick="newChat()">+ New Chat</button>
-    </div>
-
-    <div class="sidebar-section">
-        <h2>Data Files</h2>
-        <label class="select-all-label">
-            <input type="checkbox" id="selectAll" checked onchange="toggleSelectAll()">
-            <span>All</span>
-        </label>
-    </div>
-    <div class="file-list" id="fileList">
-        <div class="file-item" style="color: var(--text-muted);">Loading...</div>
-    </div>
-
-    <div class="ingest-status" id="ingestStatus"></div>
-    <!-- Hidden file input for upload -->
-    <input type="file" id="fileUploadInput" multiple hidden
-           accept=".mp4,.avi,.mov,.mkv,.pdf,.txt,.docx,.md,.mp3,.wav,.png,.jpg,.jpeg">
-    <button class="btn-ingest" id="btnIngest" onclick="document.getElementById('fileUploadInput').click()">
-        ⚡ Upload &amp; Ingest Files
-    </button>
-</aside>
-
-<!-- Main Chat Area -->
-<main class="main">
-    <div class="chat-container" id="chatContainer">
-        <div class="welcome" id="welcome">
-            <div class="welcome-icon">🏟️</div>
-            <h2>Sports AI Commentator</h2>
-            <p>Upload video files and documents, then ask me about any moment. I'll analyze the action and show you the key frames.</p>
+<div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="Chats and sources">
+        <div class="brand-row">
+            <a class="brand" href="/" aria-label="Sports AI home">
+                <span class="brand-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="M8 6.8v10.4l9-5.2-9-5.2Z"/></svg>
+                </span>
+                <span>
+                    <strong>Sports AI</strong>
+                    <small>Video intelligence</small>
+                </span>
+            </a>
+            <button class="icon-button sidebar-close" type="button" onclick="closeSidebar()" aria-label="Close sidebar">
+                <svg viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></svg>
+            </button>
         </div>
-    </div>
 
-    <div class="input-bar">
-        <div class="input-wrapper">
-            <input type="text" id="chatInput" placeholder="Ask about a moment in the match..." 
-                   autocomplete="off" autofocus>
-            <button class="btn-send" id="btnSend" onclick="sendMessage()">➤</button>
+        <button class="primary-action" type="button" onclick="newChat()">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span>New analysis</span>
+        </button>
+
+        <section class="sidebar-block chat-block" aria-labelledby="chatsHeading">
+            <div class="section-heading">
+                <h2 id="chatsHeading">Recent analyses</h2>
+            </div>
+            <div class="chat-list" id="chatList">
+                <div class="list-skeleton" aria-label="Loading analyses">
+                    <span></span><span></span><span></span>
+                </div>
+            </div>
+        </section>
+
+        <section class="sidebar-block source-block" aria-labelledby="sourcesHeading">
+            <div class="section-heading">
+                <div>
+                    <h2 id="sourcesHeading">Sources</h2>
+                    <p id="sourceSummary">Loading library…</p>
+                </div>
+                <label class="select-all-label">
+                    <input type="checkbox" id="selectAll" checked onchange="toggleSelectAll()">
+                    <span>All</span>
+                </label>
+            </div>
+
+            <div class="file-list" id="fileList" aria-live="polite">
+                <div class="list-skeleton" aria-label="Loading sources">
+                    <span></span><span></span><span></span>
+                </div>
+            </div>
+        </section>
+
+        <section class="upload-panel" aria-labelledby="uploadHeading">
+            <div class="upload-copy">
+                <span class="upload-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>
+                </span>
+                <div>
+                    <h2 id="uploadHeading">Add footage</h2>
+                    <p>Video, audio, images or documents</p>
+                </div>
+            </div>
+            <div class="ingest-progress" id="ingestProgress" hidden>
+                <span id="ingestProgressBar"></span>
+            </div>
+            <div class="ingest-status" id="ingestStatus" role="status" aria-live="polite"></div>
+            <input type="file" id="fileUploadInput" multiple hidden
+                   accept=".mp4,.avi,.mov,.mkv,.webm,.pdf,.txt,.docx,.md,.mp3,.wav,.m4a,.png,.jpg,.jpeg">
+            <button class="upload-button" id="btnIngest" type="button"
+                    onclick="document.getElementById('fileUploadInput').click()">
+                Choose files
+            </button>
+        </section>
+
+        <div class="sidebar-footer">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span>GLM-5.1 · local embeddings</span>
         </div>
-    </div>
-</main>
+    </aside>
 
-<!-- Lightbox (image or video) -->
-<div class="lightbox" id="lightbox" onclick="closeLightbox(event)">
-    <div class="lightbox-content" id="lightboxContent"></div>
+    <main class="main">
+        <header class="topbar">
+            <div class="topbar-title">
+                <button class="icon-button menu-button" type="button" onclick="openSidebar()" aria-label="Open sidebar">
+                    <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+                </button>
+                <div>
+                    <span class="workspace-label">Analysis workspace</span>
+                    <h1 id="activeChatTitle">Untitled analysis</h1>
+                </div>
+            </div>
+            <button class="theme-toggle" id="themeToggle" type="button" onclick="toggleTheme()" aria-label="Switch color theme">
+                <svg id="themeIcon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.64 5.64l1.42 1.42m9.88 9.88 1.42 1.42m0-12.72-1.42 1.42M7.06 16.94l-1.42 1.42"/><circle cx="12" cy="12" r="4"/></svg>
+                <span id="themeLabel">Light</span>
+            </button>
+        </header>
+
+        <section class="chat-container" id="chatContainer" aria-live="polite">
+            <div class="welcome" id="welcome">
+                <div class="welcome-content">
+                    <div class="welcome-mark" aria-hidden="true">
+                        <svg viewBox="0 0 24 24"><path d="M8 6.8v10.4l9-5.2-9-5.2Z"/></svg>
+                    </div>
+                    <p class="welcome-label">Grounded in your footage</p>
+                    <h2>Turn a full match into a clear answer.</h2>
+                    <p class="welcome-description">
+                        Upload footage and ask about key moments, tactical patterns, or a specific sequence.
+                        Answers connect transcript evidence with relevant frames and timestamps.
+                    </p>
+
+                    <div class="prompt-list" aria-label="Example questions">
+                        <button type="button" onclick="usePrompt('What were the key moments in this match?')">
+                            <span>Find the decisive moments</span>
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+                        </button>
+                        <button type="button" onclick="usePrompt('Summarize the tactical shape, pressing, and momentum shifts.')">
+                            <span>Explain the tactical pattern</span>
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+                        </button>
+                        <button type="button" onclick="usePrompt('Show the frames around goals, fouls, saves, and dangerous chances.')">
+                            <span>Review goals, fouls and saves</span>
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+                        </button>
+                    </div>
+                </div>
+                <ol class="welcome-steps" aria-label="How it works">
+                    <li><span>1</span><div><strong>Add a source</strong><small>Indexing runs in the background.</small></div></li>
+                    <li><span>2</span><div><strong>Select the evidence</strong><small>Limit answers to the files you need.</small></div></li>
+                    <li><span>3</span><div><strong>Ask naturally</strong><small>English and Russian queries are supported.</small></div></li>
+                </ol>
+            </div>
+        </section>
+
+        <footer class="composer">
+            <div class="composer-box">
+                <textarea id="chatInput" rows="1" maxlength="4000"
+                          placeholder="Ask about a moment, player action, or tactical pattern…"
+                          autocomplete="off"></textarea>
+                <button class="btn-send" id="btnSend" type="button" onclick="sendMessage()" aria-label="Send message" disabled>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+                </button>
+            </div>
+            <div class="composer-meta">
+                <span id="selectionHint">Select at least one indexed source</span>
+                <span>Enter to send · Shift + Enter for a new line</span>
+            </div>
+        </footer>
+    </main>
 </div>
 
-<script src="/static/app.js"></script>
+<dialog class="lightbox" id="lightbox" aria-label="Video evidence">
+    <button class="lightbox-close" type="button" onclick="closeLightbox()" aria-label="Close evidence viewer">
+        <svg viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></svg>
+    </button>
+    <div class="lightbox-content" id="lightboxContent"></div>
+</dialog>
+
+<script src="/static/app.js?v=20260718-1"></script>
 </body>
 </html>

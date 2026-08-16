@@ -12,14 +12,20 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import threading
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
+from concurrent.futures import ThreadPoolExecutor
 
 from langchain_core.documents import Document
 from langchain_pinecone import PineconeVectorStore
-from pinecone import Pinecone, ServerlessSpec
+from pinecone import ServerlessSpec
+
+try:
+    from pinecone.grpc import PineconeGRPC as Pinecone
+except ImportError:  # Backward-compatible fallback for existing environments.
+    from pinecone import Pinecone
 
 from src.config import cfg
 
@@ -47,6 +53,29 @@ def _make_vector_id(source: str, modality: str, index: int = 0, timestamp: float
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
+def _is_missing_namespace_error(exc: Exception) -> bool:
+    """Return True only for Pinecone's expected empty-namespace 404."""
+    status = getattr(exc, "status", None)
+    is_not_found = status == 404 or str(status) == "404"
+
+    if not is_not_found:
+        code = getattr(exc, "code", None)
+        if callable(code):
+            try:
+                code = code()
+            except Exception:
+                code = None
+        code_name = getattr(code, "name", str(code or "")).upper()
+        is_not_found = code_name == "NOT_FOUND" or code_name.endswith(".NOT_FOUND")
+
+    details = " ".join(
+        str(value)
+        for value in (getattr(exc, "reason", ""), getattr(exc, "body", ""), exc)
+        if value
+    ).casefold()
+    return is_not_found and "namespace not found" in details
+
+
 # ── VectorStore ───────────────────────────────────────────────────
 
 class VectorStore:
@@ -63,30 +92,23 @@ class VectorStore:
         if auto_provision:
             self.ensure_indexes()
 
-        # Select embeddings based on provider
-        if cfg.is_google:
-            from langchain_google_genai import GoogleGenerativeAIEmbeddings
-            self.text_embeddings = GoogleGenerativeAIEmbeddings(
-                model=cfg.embedding_model,
-                google_api_key=cfg.google_api_key,
-            )
-        else:
-            from langchain_openai import OpenAIEmbeddings
-            self.text_embeddings = OpenAIEmbeddings(model=cfg.embedding_model)
+        from src.embeddings import build_text_embeddings
+        self.text_embeddings = build_text_embeddings()
 
         # LangChain wrappers for text/audio
         self.text_store = PineconeVectorStore(
             index_name=self.index_name_text,
             embedding=self.text_embeddings,
+            namespace="text"
         )
         self.audio_store = PineconeVectorStore(
-            index_name=self.index_name_audio,
+            index_name=self.index_name_text, # Re-use the text index
             embedding=self.text_embeddings,
+            namespace="audio"
         )
 
         # Direct video index handle
         self.video_index = self.pc.Index(self.index_name_video)
-        self._video_lock = threading.Lock()
 
     # ── Provisioning (separate from runtime) ──────────────────────
 
@@ -94,7 +116,7 @@ class VectorStore:
         """Create Pinecone indexes if they do not exist. Safe to call multiple times."""
         emb_dim = cfg.embedding_dimension
         self._ensure_index(self.index_name_text, emb_dim)
-        self._ensure_index(self.index_name_audio, emb_dim)
+        # Note: audio now shares the text index using the "audio" namespace.
         self._ensure_index(self.index_name_video, 768)  # CLIP is always 768
 
     def _ensure_index(self, name: str, dimension: int) -> None:
@@ -123,9 +145,10 @@ class VectorStore:
 
         for doc in documents:
             doc_type = doc.metadata.get("type", "text")
+            source = str(doc.metadata.get("source", "unknown"))
+            doc.metadata.setdefault("source_name", os.path.basename(source))
 
             if "embedding" in doc.metadata:
-                source = doc.metadata.get("source", "unknown")
                 ts = doc.metadata.get("timestamp")
                 idx = frame_counter.get(source, 0)
                 frame_counter[source] = idx + 1
@@ -154,26 +177,147 @@ class VectorStore:
 
         if video_vectors:
             logger.info("Adding %d video vectors → %s", len(video_vectors), self.index_name_video)
-            batch_size = 100
-            with self._video_lock:
-                for i in range(0, len(video_vectors), batch_size):
-                    self.video_index.upsert(vectors=video_vectors[i : i + batch_size])
+            batch_size = max(1, min(cfg.vector_upsert_batch_size, 500))
+            pending = [
+                self.video_index.upsert(
+                    vectors=video_vectors[i : i + batch_size],
+                    async_req=True,
+                )
+                for i in range(0, len(video_vectors), batch_size)
+            ]
+            for request in pending:
+                if hasattr(request, "result"):
+                    request.result()
+                elif hasattr(request, "get"):
+                    request.get()
+
+    @staticmethod
+    def _source_filter(source_filter: list[str] | None) -> dict | None:
+        if not source_filter:
+            return None
+        values: set[str] = set()
+        for source in source_filter:
+            name = os.path.basename(source)
+            values.add(source)
+            values.add(name)
+            values.add(os.path.abspath(os.path.join(cfg.data_dir, name)))
+        return {"source": {"$in": sorted(values)}}
+
+    def delete_source(self, source: str) -> None:
+        """Delete every vector for a source from all modality namespaces."""
+        metadata_filter = self._source_filter([source])
+        if metadata_filter is None:
+            return
+
+        delete_operations = (
+            ("text", self.text_store.delete),
+            ("audio", self.audio_store.delete),
+            ("video", self.video_index.delete),
+        )
+        for namespace, delete in delete_operations:
+            try:
+                delete(filter=metadata_filter)
+            except Exception as exc:
+                if not _is_missing_namespace_error(exc):
+                    raise
+                logger.info(
+                    "Pinecone namespace %s does not exist yet; nothing to delete",
+                    namespace,
+                )
+
+    def replace_source(self, source: str, documents: List[Document]) -> None:
+        """Replace one source so re-uploads cannot leave stale vectors behind."""
+        self.delete_source(source)
+        if documents:
+            self.add_documents(documents)
 
     # ── Retrieval ─────────────────────────────────────────────────
 
-    def search(self, query: str, k: int = 3) -> Dict[str, List[Document]]:
-        """Search text and audio indexes."""
-        return {
-            "text": self.text_store.similarity_search(query, k=k),
-            "audio": self.audio_store.similarity_search(query, k=k),
-        }
+    @staticmethod
+    def _attach_scores(results) -> List[Document]:
+        docs: List[Document] = []
+        for item in results:
+            if isinstance(item, tuple):
+                doc, score = item
+                doc.metadata["retrieval_score"] = float(score)
+                docs.append(doc)
+            else:
+                docs.append(item)
+        return docs
 
-    def search_video(self, query_embedding: List[float], k: int = 5) -> dict:
+    def _search_one(
+        self,
+        store,
+        query: str,
+        k: int,
+        use_mmr: bool,
+        metadata_filter: dict | None = None,
+    ) -> List[Document]:
+        filter_kwargs = {"filter": metadata_filter} if metadata_filter else {}
+        if use_mmr and hasattr(store, "max_marginal_relevance_search"):
+            try:
+                return store.max_marginal_relevance_search(
+                    query,
+                    k=k,
+                    fetch_k=max(k * cfg.retrieval_candidate_multiplier, k + 4),
+                    lambda_mult=0.55,
+                    **filter_kwargs,
+                )
+            except Exception as exc:
+                logger.warning("MMR search failed, falling back to similarity: %s", exc)
+        try:
+            return self._attach_scores(
+                store.similarity_search_with_score(query, k=k, **filter_kwargs)
+            )
+        except Exception:
+            return store.similarity_search(query, k=k, **filter_kwargs)
+
+    def search(
+        self,
+        query: str,
+        k: int = 3,
+        use_mmr: bool | None = None,
+        source_filter: list[str] | None = None,
+    ) -> Dict[str, List[Document]]:
+        """Search text and audio indexes in parallel, optionally using MMR diversity."""
+        use_mmr = cfg.use_mmr_retrieval if use_mmr is None else use_mmr
+        metadata_filter = self._source_filter(source_filter)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            text_future = executor.submit(
+                self._search_one,
+                self.text_store,
+                query,
+                k,
+                use_mmr,
+                metadata_filter,
+            )
+            audio_future = executor.submit(
+                self._search_one,
+                self.audio_store,
+                query,
+                k,
+                use_mmr,
+                metadata_filter,
+            )
+            return {"text": text_future.result(), "audio": audio_future.result()}
+
+    def search_video(
+        self,
+        query_embedding: List[float],
+        k: int = 5,
+        source_filter: list[str] | None = None,
+    ) -> dict:
         """Search the video index with a CLIP embedding."""
+        kwargs = {
+            "vector": query_embedding,
+            "top_k": k,
+            "include_metadata": True,
+        }
+        metadata_filter = self._source_filter(source_filter)
+        if metadata_filter:
+            kwargs["filter"] = metadata_filter
         return self.video_index.query(
-            vector=query_embedding,
-            top_k=k,
-            include_metadata=True,
+            **kwargs,
         )
 
     # ── Reranking ─────────────────────────────────────────────────

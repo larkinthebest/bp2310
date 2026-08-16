@@ -47,6 +47,75 @@ class TestVectorStoreHelpers(unittest.TestCase):
         id_b = _make_vector_id("v.mp4", "video_frame", 0, 6.0)
         self.assertNotEqual(id_a, id_b)
 
+    def test_delete_source_cleans_every_modality(self):
+        from unittest.mock import MagicMock
+        from src.rag.vector_store import VectorStore
+
+        store = VectorStore.__new__(VectorStore)
+        store.text_store = MagicMock()
+        store.audio_store = MagicMock()
+        store.video_index = MagicMock()
+        store.delete_source(os.path.abspath("match.mp4"))
+
+        store.text_store.delete.assert_called_once()
+        store.audio_store.delete.assert_called_once()
+        store.video_index.delete.assert_called_once()
+        metadata_filter = store.video_index.delete.call_args.kwargs["filter"]
+        self.assertIn(os.path.abspath("match.mp4"), metadata_filter["source"]["$in"])
+
+    def test_delete_source_tolerates_missing_namespace(self):
+        from unittest.mock import MagicMock
+        from pinecone.exceptions import PineconeApiException
+        from src.rag.vector_store import VectorStore
+
+        missing_namespace = PineconeApiException(status=404, reason="Not Found")
+        missing_namespace.body = (
+            '{"code":5,"message":"Namespace not found","details":[]}'
+        )
+
+        store = VectorStore.__new__(VectorStore)
+        store.text_store = MagicMock()
+        store.audio_store = MagicMock()
+        store.video_index = MagicMock()
+        store.text_store.delete.side_effect = missing_namespace
+
+        store.delete_source(os.path.abspath("first-upload.mp4"))
+
+        store.text_store.delete.assert_called_once()
+        store.audio_store.delete.assert_called_once()
+        store.video_index.delete.assert_called_once()
+
+    def test_delete_source_does_not_hide_other_not_found_errors(self):
+        from unittest.mock import MagicMock
+        from pinecone.exceptions import PineconeApiException
+        from src.rag.vector_store import VectorStore
+
+        missing_index = PineconeApiException(status=404, reason="Not Found")
+        missing_index.body = '{"code":5,"message":"Index not found","details":[]}'
+
+        store = VectorStore.__new__(VectorStore)
+        store.text_store = MagicMock()
+        store.audio_store = MagicMock()
+        store.video_index = MagicMock()
+        store.text_store.delete.side_effect = missing_index
+
+        with self.assertRaises(PineconeApiException):
+            store.delete_source(os.path.abspath("match.mp4"))
+
+    def test_video_search_applies_source_filter_before_top_k(self):
+        from unittest.mock import MagicMock
+        from src.rag.vector_store import VectorStore
+
+        store = VectorStore.__new__(VectorStore)
+        store.video_index = MagicMock()
+        store.video_index.query.return_value = {"matches": []}
+        store.search_video([0.1, 0.2], k=5, source_filter=["match.mp4"])
+
+        kwargs = store.video_index.query.call_args.kwargs
+        self.assertEqual(kwargs["top_k"], 5)
+        self.assertIn("filter", kwargs)
+        self.assertIn("match.mp4", kwargs["filter"]["source"]["$in"])
+
 
 class TestPipelineHelpers(unittest.TestCase):
     def test_extract_sources_from_metadata(self):
